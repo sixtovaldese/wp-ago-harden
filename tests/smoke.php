@@ -18,6 +18,7 @@
 
 use AgoLab\Harden\Admin\Page;
 use AgoLab\Harden\Modules\HideVersion;
+use AgoLab\Harden\Modules\LoginUrl;
 use AgoLab\Harden\Plugin;
 use AgoLab\Harden\Score;
 
@@ -148,7 +149,7 @@ class AgoHardenSmoke {
         self::check( 'el .htaccess se escribe con insert_with_markers', str_contains( $source, 'insert_with_markers(' ) );
 
         $readme = (string) file_get_contents( AGOHARDEN_PATH . 'readme.txt' );
-        self::check( 'el readme declara Tested up to 7.1', (bool) preg_match( '/^Tested up to:\s*7\.1\s*$/m', $readme ) );
+        self::check( 'el readme declara Tested up to 7.2', (bool) preg_match( '/^Tested up to:\s*7\.2\s*$/m', $readme ) );
         self::check( 'el Stable tag es numerico', (bool) preg_match( '/^Stable tag:\s*\d+\.\d+\.\d+\s*$/m', $readme ) );
         self::check( 'el readme trae External services y Privacy', str_contains( $readme, '== External services ==' ) && str_contains( $readme, '== Privacy ==' ) );
         self::check( 'el readme ya no promete quitar ?ver=', ! preg_match( '/strip `?\?ver=/i', $readme ) );
@@ -303,8 +304,37 @@ class AgoHardenSmoke {
             $second = HideVersion::mask_version( $url . '?ver=6.9.1' );
             self::check( 'cuando el archivo cambia, cambia la URL (la cache se renueva)', $first !== $second, $second );
 
-            self::check( 'un asset de otro dominio pierde su version', 'https://cdn.example.com/lib.js' === HideVersion::mask_version( 'https://cdn.example.com/lib.js?ver=6.9.1' ) );
+            $cdn_a = HideVersion::mask_version( 'https://cdn.example.com/lib.js?ver=6.9.1' );
+            $cdn_b = HideVersion::mask_version( 'https://cdn.example.com/lib.js?ver=6.9.2' );
+            parse_str( (string) wp_parse_url( $cdn_a, PHP_URL_QUERY ), $qc );
+            self::check( 'un asset de otro dominio conserva un ver, sin mostrar la version', isset( $qc['ver'] ) && '6.9.1' !== $qc['ver'] && ! str_contains( $cdn_a, '6.9.1' ), $cdn_a );
+            self::check( 'y su URL cambia cuando cambia la version (la CDN se renueva)', $cdn_a !== $cdn_b, $cdn_b );
             self::check( 'una URL sin ver queda intacta', $url === HideVersion::mask_version( $url ) );
+            $config = substr( md5( (string) filemtime( ABSPATH . 'wp-config.php' ) ), 0, 8 );
+            foreach ( [ '..%2F..%2Fwp-config.php', '..%5C..%5Cwp-config.php', '../../wp-config.php' ] as $escape ) {
+                $out = HideVersion::mask_version( $uploads['baseurl'] . '/' . $escape . '?ver=1' );
+                self::check( 'una ruta que sale de su carpeta no se lee del disco (' . $escape . ')', ! str_contains( $out, 'ver=' . $config ), $out );
+            }
+
+            $home   = set_url_scheme( home_url( '/' ) );
+            $subdir = static function ( $u ) use ( $home ) {
+                $u = set_url_scheme( (string) $u );
+                return 0 === strpos( $u, $home ) ? $home . 'wp/' . substr( $u, strlen( $home ) ) : $u;
+            };
+            add_filter( 'site_url', $subdir );
+            $jquery = includes_url( 'js/jquery/jquery.min.js' );
+            parse_str( (string) wp_parse_url( HideVersion::mask_version( $jquery . '?ver=6.9.1' ), PHP_URL_QUERY ), $qs );
+            remove_filter( 'site_url', $subdir );
+            self::check( 'con WordPress en un subdirectorio el asset del core se encuentra en disco', substr( md5( (string) filemtime( ABSPATH . WPINC . '/js/jquery/jquery.min.js' ) ), 0, 8 ) === ( $qs['ver'] ?? '' ), $jquery );
+
+            $static = static function ( $u, $path ) use ( $home ) {
+                return $home . 'static' . ( '' !== $path ? '/' . ltrim( $path, '/' ) : '' );
+            };
+            add_filter( 'content_url', $static, 10, 2 );
+            $moved = content_url( 'uploads/agoharden-smoke.js' );
+            parse_str( (string) wp_parse_url( HideVersion::mask_version( $moved . '?ver=6.9.1' ), PHP_URL_QUERY ), $qm );
+            remove_filter( 'content_url', $static, 10 );
+            self::check( 'con la carpeta de contenido en otra URL el asset se encuentra en disco', substr( md5( (string) filemtime( $file ) ), 0, 8 ) === ( $qm['ver'] ?? '' ), $moved );
 
             $core = includes_url( 'js/jquery/jquery.min.js' ) . '?ver=' . get_bloginfo( 'version' );
             self::check( 'jQuery del core deja de mostrar la version de WordPress', ! str_contains( HideVersion::mask_version( $core ), 'ver=' . get_bloginfo( 'version' ) ) );
@@ -331,6 +361,13 @@ class AgoHardenSmoke {
             wp_delete_file( $file );
             self::save( self::settings( [ 'block_php_uploads' => true ] ), self::$admin );
             self::check( 'al activar se escribe el bloque en uploads/.htaccess', str_contains( self::read( $file ), '# BEGIN aGo Harden' ) && str_contains( self::read( $file ), 'Require all denied' ) );
+            preg_match( '/<FilesMatch "([^"]+)">/', self::read( $file ), $fm );
+            $pattern = '#' . ( $fm[1] ?? '^$' ) . '#';
+            $blocked = [ 'shell.php', 'SHELL.PHP', 'a.php5', 'a.php7', 'a.phtml', 'a.phar', 'a.pht', 'a.phps', 'x.php.jpg' ];
+            $missed  = array_filter( $blocked, static fn ( $n ) => ! preg_match( $pattern, $n ) );
+            self::check( 'la regla de uploads cubre toda extension que PHP puede ejecutar', [] === $missed, implode( ', ', $missed ) );
+            $hit = array_filter( [ 'foto.jpg', 'doc.pdf', 'philosophy.txt', 'graph.png' ], static fn ( $n ) => preg_match( $pattern, $n ) );
+            self::check( 'y no bloquea archivos comunes', [] === $hit, implode( ', ', $hit ) );
 
             self::save( self::settings( [] ), self::$admin );
             self::check( 'al apagar, el archivo que creo el plugin desaparece', ! file_exists( $file ) );
@@ -576,6 +613,7 @@ class AgoHardenLoginSmoke {
 
     public static function run(): void {
         update_option( 'agoharden_settings', array_merge( Plugin::DEFAULTS, [ 'custom_login_url' => 'agoharden-smoke-entry' ] ) );
+        $probe = WPMU_PLUGIN_DIR . '/agoharden-smoke-init-probe.php';
         $host = wp_parse_url( home_url(), PHP_URL_HOST );
         $get  = static function ( string $path ) use ( $host ) {
             return wp_remote_get( 'http://nginx' . $path, [
@@ -586,6 +624,9 @@ class AgoHardenLoginSmoke {
         };
 
         try {
+            wp_mkdir_p( WPMU_PLUGIN_DIR );
+            // phpcs:ignore WordPress.WP.AlternativeFunctions
+            file_put_contents( $probe, "<?php\nadd_action( 'init', static function () { if ( ! headers_sent() ) { header( 'X-Agoharden-Smoke-Init: ran' ); } }, 99 );\nadd_action( 'wp_loaded', static function () { if ( ! headers_sent() ) { header( 'X-Agoharden-Smoke-Loaded: ran' ); } } );\n" );
             $r = $get( '/agoharden-smoke-entry' );
             if ( is_wp_error( $r ) ) {
                 AgoHardenSmoke::check( 'el sitio responde por HTTP en la URL de acceso', false, $r->get_error_message() );
@@ -595,10 +636,25 @@ class AgoHardenLoginSmoke {
             AgoHardenSmoke::check( 'la URL de acceso propia muestra el formulario', 200 === wp_remote_retrieve_response_code( $r ) && str_contains( $body, 'id="loginform"' ), (string) wp_remote_retrieve_response_code( $r ) );
             AgoHardenSmoke::check( 'el formulario envia a la URL propia y no a wp-login.php', str_contains( $body, 'agoharden-smoke-entry' ) && ! str_contains( $body, 'wp-login.php' ) );
             AgoHardenSmoke::check( 'la pagina de acceso sale sin avisos de PHP', ! preg_match( '/(Notice|Warning|Deprecated)<\/b>:|Undefined variable/', $body ) );
+            AgoHardenSmoke::check( 'los ganchos init de otros plugins corren antes de mostrar el formulario', 'ran' === wp_remote_retrieve_header( $r, 'x-agoharden-smoke-init' ) );
+            AgoHardenSmoke::check( 'y tambien sus ganchos wp_loaded', 'ran' === wp_remote_retrieve_header( $r, 'x-agoharden-smoke-loaded' ) );
 
             $r = $get( '/wp-login.php' );
             AgoHardenSmoke::check( 'wp-login.php deja de mostrar el formulario', ! is_wp_error( $r ) && 200 !== wp_remote_retrieve_response_code( $r ), is_wp_error( $r ) ? '' : (string) wp_remote_retrieve_response_code( $r ) );
+
+            $r = wp_remote_get( 'http://nginx/wp-login.php', [
+                'headers'     => [ 'Host' => $host, 'X-Forwarded-Proto' => 'https', 'Referer' => 'https://' . $host . '/agoharden-smoke-entry' ],
+                'redirection' => 0,
+                'timeout'     => 15,
+            ] );
+            AgoHardenSmoke::check( 'un Referer que nombra la URL propia no abre wp-login.php', ! is_wp_error( $r ) && 200 !== wp_remote_retrieve_response_code( $r ), is_wp_error( $r ) ? '' : (string) wp_remote_retrieve_response_code( $r ) );
+
+            LoginUrl::init( 'agoharden-smoke-entry' );
+            AgoHardenSmoke::check( 'el filtro network_site_url queda registrado', false !== has_filter( 'network_site_url', [ LoginUrl::class, 'filter_network_site_url' ] ) );
+            AgoHardenSmoke::check( 'y lleva el enlace de recuperacion a la URL propia', 'https://x.test/agoharden-smoke-entry?action=rp' === LoginUrl::filter_network_site_url( 'https://x.test/wp-login.php?action=rp', 'wp-login.php?action=rp', 'login' ) );
+            AgoHardenSmoke::check( 'los enlaces de red a wp-login.php llevan a la URL propia', ! str_contains( network_site_url( 'wp-login.php?action=rp', 'login' ), 'wp-login.php' ), network_site_url( 'wp-login.php?action=rp', 'login' ) );
         } finally {
+            wp_delete_file( $probe );
             update_option( 'agoharden_settings', Plugin::DEFAULTS );
         }
     }

@@ -3,7 +3,7 @@ Contributors: agolab
 Donate link: https://paypal.me/sixtovaldes
 Tags: security, hardening, htaccess, login, security headers
 Requires at least: 6.0
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 8.1
 Stable tag: 1.0.0
 License: GPL-2.0-or-later
@@ -19,7 +19,7 @@ Three things set it apart from other hardening plugins:
 
 * **The score only counts what is in place.** Two protections are .htaccess rules, which only Apache and LiteSpeed read. On Nginx, or on a site without a root .htaccess, the switch is marked as having no effect on that server and adds nothing to the score, instead of showing a protection that does not exist.
 * **The .htaccess rules are kept in line with the switches.** They are written with the WordPress function made for that file (`insert_with_markers`) and checked again on activation, on every save and every time the settings page opens. A rule lost to a hand edit, a migration or a host that resets the file comes back. Turning a switch off, deactivating or deleting the plugin removes the block and its markers, and deletes the file when the plugin created it, so the file is left as it was.
-* **Hiding the version does not break your cache.** Most plugins delete the `?ver=` parameter from scripts and styles, and after an update browsers and CDNs keep serving the old file because the URL did not change. aGo Harden replaces the value with a short hash of the file's own date: it still changes when the file changes, and it no longer tells anyone which release is installed.
+* **Hiding the version does not break your cache.** Most plugins delete the `?ver=` parameter from scripts and styles, and after an update browsers and CDNs keep serving the old file because the URL did not change. aGo Harden replaces the value with a short hash of the file's own date, or, for assets served from a CDN or another domain, a hash of the original version: it still changes on every update, and it no longer tells anyone which release is installed.
 
 **Switches included**
 
@@ -32,7 +32,7 @@ Three things set it apart from other hardening plugins:
 * Security headers: X-Frame-Options, X-Content-Type-Options, Referrer-Policy, X-XSS-Protection and Permissions-Policy.
 * Disable XML-RPC, its discovery link and the X-Pingback header.
 * Disable the theme and plugin file editor.
-* Block PHP execution in the uploads folder (.htaccess).
+* Block PHP execution in the uploads folder (.htaccess): .php and the other extensions servers commonly hand to PHP, such as .phtml, .phar or .php7.
 * Disable directory listing (.htaccess).
 * Security score from 0 to 100 that updates as you switch.
 

@@ -19,9 +19,15 @@ class PhpUploads {
         return ( '' !== $basedir && is_dir( $basedir ) ) ? $basedir . '/.htaccess' : '';
     }
 
-    /** The rules that block PHP execution. */
+    /**
+     * The rules that block PHP execution.
+     *
+     * Servers commonly hand more than .php to PHP (php5, php7, phtml, phar...),
+     * and some misconfigured ones run "shell.php.jpg" too, so the match covers
+     * those extensions in any case, also when another extension follows them.
+     */
     private const LINES = [
-        '<Files *.php>',
+        '<FilesMatch "(?i)\\.(php[0-9]*|pht|phtml|phar|phps)(\\.|$)">',
         '    <IfModule mod_authz_core.c>',
         '        Require all denied',
         '    </IfModule>',
@@ -29,7 +35,7 @@ class PhpUploads {
         '        Order deny,allow',
         '        Deny from all',
         '    </IfModule>',
-        '</Files>',
+        '</FilesMatch>',
     ];
 
     /**
